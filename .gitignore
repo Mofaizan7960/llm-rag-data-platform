@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+
+# Tooling
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Secrets
+.env
+
+# Generated lakehouse (rebuild with: ragp generate-data && ragp run-pipeline)
+data/
+*.duckdb
+*.duckdb.wal
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

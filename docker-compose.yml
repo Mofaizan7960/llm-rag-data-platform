@@ -1,0 +1,89 @@
+# docker compose up --build          -> qdrant + pipeline (one-shot) + api + ui
+# docker compose --profile airflow up -> additionally Airflow on http://localhost:8080
+name: llm-rag-data-platform
+
+x-app: &app
+  build: .
+  image: llm-rag-data-platform:local
+  env_file:
+    - path: .env
+      required: false
+  environment:
+    DATA_DIR: /app/data
+    QDRANT_URL: http://qdrant:6333
+  volumes:
+    - platform-data:/app/data
+
+services:
+  qdrant:
+    image: qdrant/qdrant:v1.20.2
+    ports:
+      - "6333:6333"
+    volumes:
+      - qdrant-storage:/qdrant/storage
+
+  # One-shot job: generate source data and run the full medallion + RAG pipeline.
+  pipeline:
+    <<: *app
+    command: ["sh", "-c", "ragp generate-data && ragp run-pipeline"]
+    depends_on:
+      qdrant:
+        condition: service_started
+    restart: "no"
+
+  api:
+    <<: *app
+    command: ["uvicorn", "ragplatform.api.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    ports:
+      - "8000:8000"
+    depends_on:
+      pipeline:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c",
+             "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  ui:
+    <<: *app
+    command: ["streamlit", "run", "src/ragplatform/ui/app.py", "--server.port=8501",
+              "--server.address=0.0.0.0", "--server.headless=true"]
+    environment:
+      API_URL: http://api:8000
+    ports:
+      - "8501:8501"
+    depends_on:
+      api:
+        condition: service_healthy
+
+  airflow:
+    profiles: ["airflow"]
+    build:
+      context: .
+      dockerfile: orchestration/airflow/Dockerfile
+    command: standalone
+    user: "1000:0"  # same uid as the app image so both can write the shared data volume
+    ports:
+      - "8080:8080"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_ALL_ADMINS: "true"  # local demo only: no login
+      DATA_DIR: /app/data
+      DOCS_SOURCE_DIR: /opt/project/sample_data/docs
+      EVAL_SET_PATH: /opt/project/sample_data/eval/golden_qa.jsonl
+      QDRANT_URL: http://qdrant:6333
+    volumes:
+      - ./orchestration/airflow/dags:/opt/airflow/dags
+      - platform-data:/app/data
+    depends_on:
+      - qdrant
+
+volumes:
+  qdrant-storage:
+  platform-data:
